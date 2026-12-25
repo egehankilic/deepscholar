@@ -26,9 +26,9 @@ The upload endpoint does five things in a fixed order. None of them are optional
 
 First, magic byte validation. I do not trust the `Content-Type` header on an uploaded file. The first four bytes get checked against the PDF signature before anything else runs. If you have ever had a malformed file blow up your text extraction layer in production, you know why this is the first thing in the pipeline and not the fifth.
 
-Second, PyMuPDF text extraction page by page, keeping page boundaries as metadata. Academic PDFs are genuinely awful to parse. Two column layouts, footnotes that wrap into the next column, tables in the middle of a paragraph, hyphenated words split across line breaks. I have post processing that normalises whitespace, strips repeating headers and footers, and reassembles broken hyphenations. It is the least glamorous code in the project and it is what separates retrieval that works from retrieval that returns word salad.
+Second, PyMuPDF text extraction page by page. Academic PDFs are genuinely awful to parse. Two column layouts, footnotes that wrap into the next column, tables in the middle of a paragraph, hyphenated words split across line breaks. DeepScholar doesn't repair any of that yet, so messy layouts still end up in the chunks.
 
-Third, sentence aware overlapping chunking. Most RAG tutorials chunk on character or token count and call it a day. That is how you end up with half a methodology section ranked highly for a query about that methodology, with the other half ranked too low to make it into the context window. My chunker uses sentence boundary detection, with 1000 token windows and 150 token overlap, and snaps every window boundary to the nearest sentence end. Each chunk carries its source filename, page range, chunk index, and a SHA 256 fingerprint. The fingerprint is what lets me re upload a paper without duplicating any vectors.
+Third, sentence aware overlapping chunking. Most RAG tutorials chunk on character or token count and call it a day. That is how you end up with half a methodology section ranked highly for a query about that methodology, with the other half ranked too low to make it into the context window. My chunker estimates a token as four characters, aims for windows of 1,000 tokens with 150 tokens of overlap, and moves each cut to the next sentence end. Each chunk keeps its source filename and its position in the text. Uploading a file with the same name deletes the old chunks first, so nothing is stored twice.
 
 Fourth, embeddings. OpenAI's `text-embedding-3-large` at 3072 dimensions, stored in pgvector on Supabase. pgvector can't index vectors above 2000 dimensions, so at full size this is an exact cosine scan, which is fine for a personal library of a few hundred papers. Dropping to 1536 dimensions (or using a local model like `nomic-embed-text`) gets you an HNSW index.
 
@@ -99,6 +99,8 @@ A research tool that might be wrong is worse than no tool at all, because you wi
 **Citation correctness** checks whether the tokens of each citation the model emitted actually appear inside the chunk it was attributed to. The check is coverage based rather than Jaccard, so a short accurate excerpt against a long chunk does not get unfairly penalised.
 
 **Answer faithfulness** is the fraction of factual sentences in the answer that carry at least one `[N]` marker. Sentences that fail this test are exactly the ones the defence in depth pass strips, so this should sit near 1.0 in practice. When it drops I want to know.
+
+One known issue: citation correctness and answer faithfulness can't drop below 1.0 yet, so don't read them as quality.
 
 The dashboard at `/analytics` shows the rolling averages, a 30 day daily trend, and a paginated log of every single query the system has ever answered. If a regression sneaks in (say I change a retrieval parameter), I see it on the trend line within a few queries.
 
