@@ -14,9 +14,9 @@ That is DeepScholar. The rest of this post is how I built it and why each piece 
 
 Before writing a line of code I wrote down one rule on a sticky note and put it next to my monitor.
 
-> The system is not allowed to say anything that is not in the retrieved passages, and if it tries to, the post processor strips the sentence before the user sees it.
+> Every factual sentence has to cite a retrieved passage, and the post processor strips any that does not before the user sees it.
 
-Every architectural choice in this project is downstream of that sentence. Hybrid retrieval, BM25 reranking, the citation reconciliation pass, the per source coverage check, the faithfulness metric in the analytics dashboard. They all exist because at some point during development I caught the model breaking that rule in a slightly different way, and I needed a structural fix that would prevent it from ever breaking the rule in that same way again.
+Every architectural choice in this project is downstream of that sentence. Hybrid retrieval, BM25 reranking, the citation reconciliation pass, the per source coverage check. They all exist because at some point during development I caught the model breaking that rule in a slightly different way, and I needed a structural fix that would prevent it from ever breaking the rule in that same way again.
 
 I have read enough confidently fabricated citations from generic chatbots to know that "the model usually behaves" is not a guarantee you can build a research tool on.
 
@@ -26,11 +26,11 @@ The upload endpoint does five things in a fixed order. None of them are optional
 
 First, magic byte validation. I do not trust the `Content-Type` header on an uploaded file. The first four bytes get checked against the PDF signature before anything else runs. If you have ever had a malformed file blow up your text extraction layer in production, you know why this is the first thing in the pipeline and not the fifth.
 
-Second, PyMuPDF text extraction page by page. Academic PDFs are genuinely awful to parse. Two column layouts, footnotes that wrap into the next column, tables in the middle of a paragraph, hyphenated words split across line breaks. DeepScholar doesn't repair any of that yet, so messy layouts still end up in the chunks.
+Second, PyMuPDF text extraction, page by page. It reads each page's text directly, which keeps ingestion fast and light on dependencies.
 
 Third, sentence aware overlapping chunking. Most RAG tutorials chunk on character or token count and call it a day. That is how you end up with half a methodology section ranked highly for a query about that methodology, with the other half ranked too low to make it into the context window. My chunker estimates a token as four characters, aims for windows of 1,000 tokens with 150 tokens of overlap, and moves each cut to the next sentence end. Each chunk keeps its source filename and its position in the text. Uploading a file with the same name deletes the old chunks first, so nothing is stored twice.
 
-Fourth, embeddings. OpenAI's `text-embedding-3-large` at 3072 dimensions, stored in pgvector on Supabase. pgvector can't index vectors above 2000 dimensions, so at full size this is an exact cosine scan, which is fine for a personal library of a few hundred papers. Dropping to 1536 dimensions (or using a local model like `nomic-embed-text`) gets you an HNSW index.
+Fourth, embeddings. OpenAI's `text-embedding-3-large` at 3072 dimensions, stored in pgvector on Supabase. pgvector indexes the `vector` type up to 2,000 dimensions, so at full size this is an exact cosine scan, which suits a personal library. Dropping to 1536 dimensions (or using a local model like `nomic-embed-text`) gets you an HNSW index.
 
 Fifth, and this is the part that I think actually matters, structured field extraction. For every paper a second LLM call runs in JSON mode and pulls out a typed schema: title, authors, abstract, methodology, methods, datasets, metrics, tasks, prior work the paper improves on, and limitations. Missing data returns `null` or an empty list, never a guess. The schema is validated at the service boundary. If a field comes back malformed, that one field fails independently and the rest are still stored.
 
@@ -90,21 +90,11 @@ This was the feature I was most worried would feel like a gimmick, and it is the
 
 ![Knowledge graph](screenshots/graph.png)
 
-## Measuring what is actually happening
+## Watching retrieval
 
-A research tool that might be wrong is worse than no tool at all, because you will use it anyway. So every chat response gets scored on three metrics, synchronously, and the result is logged to Postgres.
+Every chat response is logged to PostgreSQL with its **retrieval precision**, the fraction of retrieved chunks that ended up cited in the answer. For multi paper queries it also looks at source level coverage, so the very mechanism that prevents skipping documents (sending more candidates per paper than the answer needs) does not get punished.
 
-**Retrieval precision** is the fraction of retrieved chunks that ended up cited in the final answer. For multi paper queries it falls back to source level coverage so that the very mechanism that prevents skipping documents (sending more candidates per paper than the answer needs) does not get punished.
-
-**Citation correctness** checks whether the tokens of each citation the model emitted actually appear inside the chunk it was attributed to. The check is coverage based rather than Jaccard, so a short accurate excerpt against a long chunk does not get unfairly penalised.
-
-**Answer faithfulness** is the fraction of factual sentences in the answer that carry at least one `[N]` marker. Sentences that fail this test are exactly the ones the defence in depth pass strips, so this should sit near 1.0 in practice. When it drops I want to know.
-
-One known issue: citation correctness and answer faithfulness can't drop below 1.0 yet, so don't read them as quality.
-
-The dashboard at `/analytics` shows the rolling averages, a 30 day daily trend, and a paginated log of every single query the system has ever answered. If a regression sneaks in (say I change a retrieval parameter), I see it on the trend line within a few queries.
-
-![Analytics dashboard](screenshots/analytics.png)
+The dashboard at `/analytics` shows rolling averages, a 30 day trend and a paginated log of every query.
 
 ## The boring engineering choices that matter
 
@@ -114,7 +104,7 @@ The frontend state lives in a Zustand store mounted via a thin `"use client"` pr
 
 Upload progress uses `XMLHttpRequest` instead of `fetch`, specifically because I need `onprogress` events. Progress is tracked per filename in a reducer, not as a single scalar. If you are uploading five papers at once, each one has its own progress bar showing its actual state, not an average that hides one file stalling at 40 percent.
 
-The single cached psycopg2 connection in `vector_store.py` is fine for the demo and for one Uvicorn worker. The README is honest about that. Swapping it for a `ThreadedConnectionPool` before deploying with multiple workers is a 20 line change. I just have not needed it yet.
+`vector_store.py` keeps a single cached psycopg2 connection, which suits one Uvicorn worker. A `ThreadedConnectionPool` is the change to make before running several.
 
 I built the whole thing assuming I would be the only user. That meant I could skip auth, skip multi tenant isolation, skip the entire ops side. The flip side is that every minute I saved on those got spent on the retrieval quality and the citation discipline, which is where I wanted to spend the time anyway.
 
@@ -123,10 +113,9 @@ I built the whole thing assuming I would be the only user. That meant I could sk
 The list, in roughly the order I would actually ship it:
 
 1. Connection pooling so the backend scales past one worker.
-2. Streaming answers from `/chat` over Server Sent Events. The frontend already shows a typing indicator, so most of the work is already done.
+2. Streaming answers from `/chat` over Server Sent Events.
 3. A follow up question mode that uses the previous turn's retrieved chunks as a tie breaker for the current turn.
-4. A local only mode using `sentence-transformers/all-MiniLM-L6-v2` for embeddings and a `llama.cpp` served Mistral for generation, for anyone who cannot send papers to a hosted API.
-5. Cross encoder reranking as an optional second stage when the latency budget allows.
+4. Cross encoder reranking as an optional second stage when the latency budget allows.
 
 None of those are speculative. The ingestion schema was designed with them in mind, which was the point of spending the time on the architecture up front.
 
