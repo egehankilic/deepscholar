@@ -32,7 +32,7 @@ Third, sentence aware overlapping chunking. Most RAG tutorials chunk on characte
 
 Fourth, embeddings. OpenAI's `text-embedding-3-large` at 3072 dimensions, stored in pgvector on Supabase. pgvector indexes the `vector` type up to 2,000 dimensions, so at full size this is an exact cosine scan, which suits a personal library. Dropping to 1536 dimensions (or using a local model like `nomic-embed-text`) gets you an HNSW index.
 
-Fifth, and this is the part that I think actually matters, structured field extraction. For every paper a second LLM call runs in JSON mode and pulls out a typed schema: title, authors, abstract, methodology, methods, datasets, metrics, tasks, prior work the paper improves on, and limitations. Missing data returns `null` or an empty list, never a guess. The schema is validated at the service boundary. If a field comes back malformed, that one field fails independently and the rest are still stored.
+Fifth, and this is the part that I think actually matters, structured field extraction. For every paper a second LLM call runs in JSON mode and pulls out a typed schema: title, authors, abstract, methodology, methods, datasets, metrics, tasks, prior work the paper improves on, and limitations. Missing data returns `null` or an empty list, never a guess. The schema is validated at the service boundary, and a field of the wrong type is emptied rather than stored.
 
 This second extraction stage is what powers the compare view, the knowledge graph, and a lot of the retrieval intelligence later in the pipeline. Vector search tells you what is similar to a query. Schema extraction tells you what a paper actually is. They answer different questions and you need both.
 
@@ -76,7 +76,7 @@ A final defence in depth pass walks every sentence in the answer. If a sentence 
 
 ## The compare view came almost free
 
-Once the per paper structured extractions exist, the comparison view is just a join. You pick the papers you want from the global store, and the page renders a fixed row, variable column table with one column per paper and rows for methodology, datasets, methods, metrics, and limitations. No LLM call at render time. The extraction during ingestion did all the work. Beyond three papers the table scrolls horizontally instead of collapsing columns, because a layout that breaks at four documents is not a layout.
+Once the per paper structured extractions exist, the comparison view is just a join. You pick the papers you want from the global store, and the page renders a fixed row, variable column table with one column per paper and rows for methodology, datasets, metrics, and limitations. No LLM call at render time. The extraction during ingestion did all the work. Beyond three papers the table scrolls horizontally instead of collapsing columns, because a layout that breaks at four documents is not a layout.
 
 This is one of those features that feels almost trivial in retrospect, but it only works because of a decision I made very early on, which was to spend the extra ingestion time pulling out structured metadata even though I had no immediate use for half of it.
 
@@ -102,7 +102,7 @@ A few decisions that look small but I want to call out:
 
 The frontend state lives in a Zustand store mounted via a thin `"use client"` providers wrapper in `layout.tsx`, because the App Router root layout is a server component. State rehydrates from localStorage on mount, so uploaded papers survive a hard refresh. Every page reads from the same store, no page owns the document list. The state outlives the component tree.
 
-Upload progress uses `XMLHttpRequest` instead of `fetch`, specifically because I need `onprogress` events. Progress is tracked per filename in a reducer, not as a single scalar. If you are uploading five papers at once, each one has its own progress bar showing its actual state, not an average that hides one file stalling at 40 percent.
+Upload progress uses `XMLHttpRequest` instead of `fetch`, specifically because I need `onprogress` events. Progress is tracked per file, not as a single scalar. If you are uploading five papers at once, each one has its own progress bar showing its actual state, not an average that hides one file stalling at 40 percent.
 
 `vector_store.py` keeps a single cached psycopg2 connection, which suits one Uvicorn worker. A `ThreadedConnectionPool` is the change to make before running several.
 
