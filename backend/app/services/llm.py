@@ -369,6 +369,12 @@ def _truncate_chunk_text(text: str, max_chars: int = 320) -> str:
     return f"{text[:max_chars].rsplit(' ', 1)[0]}…"
 
 
+def _tidy_after_marker_removal(text: str) -> str:
+    """Clean up the whitespace left behind when a citation marker is dropped."""
+    text = re.sub(r"\s+([.,;:!?])", r"\1", text)
+    return re.sub(r"[ \t]{2,}", " ", text)
+
+
 def _parse_response(raw: str, chunks: list[SearchResult]) -> GroundedAnswer:
     """Parse the model's JSON response and reconcile markers with citations.
 
@@ -433,6 +439,10 @@ def _parse_response(raw: str, chunks: list[SearchResult]) -> GroundedAnswer:
     # plus whatever citations the model listed (best-effort behaviour kept
     # so simple single-passage answers still render).
     if not cited_order:
+        # Any marker still in the text points at a passage that doesn't
+        # exist. Strip it, otherwise validate_citation_coverage would take
+        # the sentence for a cited one and let it through.
+        answer_text = _tidy_after_marker_removal(_MARKER_GROUP_RE.sub("", answer_text))
         citations: list[Citation] = []
         seen_keys: set[tuple[str, str]] = set()
         for c in raw_citations:
@@ -489,9 +499,7 @@ def _parse_response(raw: str, chunks: list[SearchResult]) -> GroundedAnswer:
         return f"[{', '.join(renumbered)}]"
 
     answer_text = _MARKER_GROUP_RE.sub(_replace_marker, answer_text)
-    # Tidy whitespace that may be left over when a marker is dropped.
-    answer_text = re.sub(r"\s+([.,;:!?])", r"\1", answer_text)
-    answer_text = re.sub(r"[ \t]{2,}", " ", answer_text)
+    answer_text = _tidy_after_marker_removal(answer_text)
 
     return GroundedAnswer(answer=answer_text, citations=citations)
 

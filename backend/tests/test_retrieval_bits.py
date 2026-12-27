@@ -44,3 +44,16 @@ def test_uncited_factual_sentence_is_dropped():
     cleaned = validate_citation_coverage(answer)
     assert "[1]" in cleaned
     assert "beats every baseline" not in cleaned
+
+
+def test_sentence_citing_only_a_nonexistent_passage_is_dropped():
+    chunks = [chunk(i, f"passage {i} says something specific") for i in range(1, 3)]
+    raw = json.dumps({
+        "answer": "The paper achieves 99% accuracy on the full benchmark [99].",
+        "citations": [],
+    })
+    out = _parse_response(raw, chunks)
+    assert "[99]" not in out.answer
+    assert out.answer.endswith("benchmark.")
+    cleaned = validate_citation_coverage(out.answer)
+    assert "99% accuracy" not in cleaned
